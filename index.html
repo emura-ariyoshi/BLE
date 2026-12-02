@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <title>RWP 座標リアルタイム表示（第3系）</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <style>
+    body {
+      margin: 0;
+      padding: 16px;
+      background: #0f172a;
+      color: #e2e8f0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, monospace, sans-serif;
+    }
+    h1 {
+      font-size: 18px;
+      margin: 0 0 12px 0;
+      color: #38bdf8;
+    }
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 12px;
+      padding: 14px;
+      margin-bottom: 12px;
+    }
+    .label {
+      font-size: 12px;
+      color: #94a3b8;
+      margin-bottom: 4px;
+    }
+    .coord-main {
+      font-size: 20px;
+      font-weight: bold;
+      color: #34d399;
+      line-height: 1.5;
+      word-break: break-all;
+    }
+    .sub-info {
+      font-size: 13px;
+      color: #cbd5e1;
+      line-height: 1.6;
+      margin-top: 6px;
+    }
+    button {
+      width: 100%;
+      padding: 14px;
+      font-size: 16px;
+      font-weight: bold;
+      border: none;
+      border-radius: 10px;
+      background: #0284c7;
+      color: #ffffff;
+      cursor: pointer;
+      margin-bottom: 12px;
+    }
+    button.connected {
+      background: #dc2626;
+    }
+    .raw-box {
+      background: #090d16;
+      color: #93c5fd;
+      padding: 10px;
+      border-radius: 8px;
+      font-size: 11px;
+      line-height: 1.4;
+      word-break: break-all;
+      min-height: 44px;
+    }
+  </style>
+</head>
+<body>
+
+  <h1>📡 RWP 座標表示（平面直角座標 第3系）</h1>
+
+  <button id="btn-ble" onclick="toggleBle()">RWP（BLE）に接続する</button>
+
+  <div class="card">
+    <div class="label">接続・測位ステータス</div>
+    <div id="txt-status" class="sub-info">状態: 未接続</div>
+  </div>
+
+  <div class="card">
+    <div class="label">平面直角座標系 第3系（GRS80）</div>
+    <div id="txt-zone3" class="coord-main">
+      X: ---.--- m<br>
+      Y: ---.--- m<br>
+      Z: ---.--- m
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="label">緯度・経度（NMEA GGA）</div>
+    <div id="txt-latlon" class="sub-info">
+      緯度: ---.------°<br>
+      経度: ---.------°
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="label">最新受信NMEA（GGA）</div>
+    <div id="txt-raw" class="raw-box">データ待ち...</div>
+  </div>
+
+  <script>
+    // RWP側のBLEサービス/キャラクタリスティックUUID（必要に応じて追加・変更）
+    const BLE_OPTIONAL_SERVICES = [
+      '6e400001-b5a3-f393-e0a9-e50e24dcca9e',
+      '0000ffe0-0000-1000-8000-00805f9b34fb'
+    ];
+
+    // 平面直角座標系 第3系（GRS80）定数
+    const GRS80 = {
+      a: 6378137.0,
+      f: 1.0 / 298.257222101,
+      m0: 0.9999,
+      phi0: 36.0 * Math.PI / 180.0,
+      lambda0: (132.0 + 10.0 / 60.0) * Math.PI / 180.0
+    };
+
+    function latLonToZone3(latDeg, lonDeg) {
+      const { a, f, m0, phi0, lambda0 } = GRS80;
+      const phi = latDeg * Math.PI / 180.0;
+      const lambda = lonDeg * Math.PI / 180.0;
+      const n = f / (2.0 - f);
+      const n2 = n * n;
+      const n3 = n2 * n;
+      const n4 = n3 * n;
+
+      const A0 = 1.0 + n2 / 4.0 + n4 / 64.0;
+      const A1 = -1.5 * n + (9.0 / 16.0) * n3;
+      const A2 = (15.0 / 16.0) * n2 - (15.0 / 32.0) * n4;
+      const A3 = -(35.0 / 48.0) * n3;
+      const A4 = (315.0 / 512.0) * n4;
+
+      const A_bar = (a / (1.0 + n)) * A0;
+      const S0 = (a / (1.0 + n)) * (
+        A0 * phi0 +
+        A1 * Math.sin(2.0 * phi0) +
+        A2 * Math.sin(4.0 * phi0) +
+        A3 * Math.sin(6.0 * phi0) +
+        A4 * Math.sin(8.0 * phi0)
+      );
+
+      const dLambda = lambda - lambda0;
+      const cosPhi = Math.cos(phi);
+      const sinDLambda = Math.sin(dLambda);
+      const cosDLambda = Math.cos(dLambda);
+      const eta = Math.atanh((cosPhi * sinDLambda) / Math.sqrt(1.0 - Math.pow(cosPhi * sinDLambda, 2)));
+      const xi = Math.atan(Math.tan(phi) / cosDLambda);
+
+      const alpha1 = 0.5 * n - (2.0 / 3.0) * n2 + (5.0 / 16.0) * n3;
+      const alpha2 = (13.0 / 48.0) * n2 - (3.0 / 5.0) * n3;
+      const alpha3 = (61.0 / 240.0) * n3;
+
+      let xiSum = 0;
+      let etaSum = 0;
+      for (let j = 1; j <= 3; j++) {
+        const aj = j === 1 ? alpha1 : (j === 2 ? alpha2 : alpha3);
+        xiSum += aj * Math.sin(2.0 * j * xi) * Math.cosh(2.0 * j * eta);
+        etaSum += aj * Math.cos(2.0 * j * xi) * Math.sinh(2.0 * j * eta);
+      }
+
+      const x = m0 * A_bar * (xi + xiSum) - m0 * S0;
+      const y = m0 * A_bar * (eta + etaSum);
+
+      return { x, y };
+    }
+
+    function nmeaCoordToDeg(valStr, hemi) {
+      if (!valStr || !hemi) return null;
+      const num = parseFloat(valStr);
+      if (Number.isNaN(num)) return null;
+      const deg = Math.floor(num / 100);
+      const min = num - deg * 100;
+      let dd = deg + min / 60.0;
+      if (hemi === 'S' || hemi === 'W') dd = -dd;
+      return dd;
+    }
+
+    function parseGgaSentence(sentence) {
+      const clean = sentence.trim().split('*')[0];
+      const parts = clean.split(',');
+      const talkerId = parts[0] || '';
+      if (!talkerId.endsWith('GGA')) return null;
+
+      const lat = nmeaCoordToDeg(parts[2], parts[3]);
+      const lon = nmeaCoordToDeg(parts[4], parts[5]);
+      const fixQuality = parts[6] || '0';
+      const satellites = parts[7] || '0';
+      const hdop = parts[8] || '-';
+      const altitude = parts[9] !== '' ? parseFloat(parts[9]) : null;
+
+      if (lat === null || lon === null) return null;
+      return { lat, lon, fixQuality, satellites, hdop, altitude, raw: sentence.trim() };
+    }
+
+    let bleDevice = null;
+    let bleCharacteristic = null;
+    let nmeaBuffer = '';
+    const decoder = new TextDecoder('utf-8');
+
+    function handleNotification(event) {
+      const chunk = decoder.decode(event.target.value, { stream: true });
+      nmeaBuffer += chunk;
+      const lines = nmeaBuffer.split(/\r?\n/);
+      nmeaBuffer = lines.pop() || '';
+
+      for (const line of lines) {
+        const parsed = parseGgaSentence(line);
+        if (!parsed) continue;
+
+        const z3 = latLonToZone3(parsed.lat, parsed.lon);
+        const zText = typeof parsed.altitude === 'number' && !Number.isNaN(parsed.altitude)
+          ? `${parsed.altitude.toFixed(3)} m`
+          : '---.--- m';
+
+        document.getElementById('txt-status').innerHTML =
+          `状態: 受信中 | Fix: <b>${parsed.fixQuality}</b> | 衛星数: ${parsed.satellites} | HDOP: ${parsed.hdop}`;
+
+        document.getElementById('txt-zone3').innerHTML =
+          `X: ${z3.x.toFixed(3)} m<br>` +
+          `Y: ${z3.y.toFixed(3)} m<br>` +
+          `Z: ${zText}`;
+
+        document.getElementById('txt-latlon').innerHTML =
+          `緯度: ${parsed.lat.toFixed(7)}°<br>` +
+          `経度: ${parsed.lon.toFixed(7)}°`;
+
+        document.getElementById('txt-raw').textContent = parsed.raw;
+      }
+    }
+
+    async function connectBle() {
+      if (!navigator.bluetooth) {
+        document.getElementById('txt-status').textContent =
+          '状態: Web Bluetooth非対応ブラウザです（Bluefy等で開いてください）';
+        return;
+      }
+
+      try {
+        document.getElementById('txt-status').textContent = '状態: デバイス選択中...';
+        bleDevice = await navigator.bluetooth.requestDevice({
+          acceptAllDevices: true,
+          optionalServices: BLE_OPTIONAL_SERVICES
+        });
+
+        bleDevice.addEventListener('gattserverdisconnected', () => {
+          bleCharacteristic = null;
+          document.getElementById('btn-ble').textContent = 'RWP（BLE）に接続する';
+          document.getElementById('btn-ble').classList.remove('connected');
+          document.getElementById('txt-status').textContent = '状態: 切断されました';
+        });
+
+        const server = await bleDevice.gatt.connect();
+        let targetChar = null;
+
+        for (const svcUuid of BLE_OPTIONAL_SERVICES) {
+          try {
+            const service = await server.getPrimaryService(svcUuid);
+            const chars = await service.getCharacteristics();
+            targetChar = chars.find(c => c.properties.notify) || chars[0] || null;
+            if (targetChar) break;
+          } catch (_) {}
+        }
+
+        if (!targetChar) {
+          throw new Error('Notify対応のキャラクタリスティックが見つかりません');
+        }
+
+        bleCharacteristic = targetChar;
+        await bleCharacteristic.startNotifications();
+        bleCharacteristic.addEventListener('characteristicvaluechanged', handleNotification);
+
+        document.getElementById('btn-ble').textContent = '切断する';
+        document.getElementById('btn-ble').classList.add('connected');
+        document.getElementById('txt-status').textContent =
+          `状態: 接続済 (${bleDevice.name || 'RWP'}) - GGA受信待ち`;
+      } catch (err) {
+        document.getElementById('txt-status').textContent = `状態: エラー (${err.message})`;
+      }
+    }
+
+    async function disconnectBle() {
+      try {
+        if (bleCharacteristic) {
+          bleCharacteristic.removeEventListener('characteristicvaluechanged', handleNotification);
+          await bleCharacteristic.stopNotifications().catch(() => {});
+          bleCharacteristic = null;
+        }
+        if (bleDevice && bleDevice.gatt && bleDevice.gatt.connected) {
+          bleDevice.gatt.disconnect();
+        }
+      } finally {
+        document.getElementById('btn-ble').textContent = 'RWP（BLE）に接続する';
+        document.getElementById('btn-ble').classList.remove('connected');
+        document.getElementById('txt-status').textContent = '状態: 未接続';
+      }
+    }
+
+    function toggleBle() {
+      if (bleDevice && bleDevice.gatt && bleDevice.gatt.connected) {
+        disconnectBle();
+      } else {
+        connectBle();
+      }
+    }
+  </script>
+</body>
+</html>
